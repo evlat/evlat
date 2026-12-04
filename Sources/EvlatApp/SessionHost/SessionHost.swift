@@ -44,6 +44,10 @@ enum SessionHost: Equatable {
         /// click selects it on the server (`RemoteHostLookup.select`), not
         /// here: this is only what the card may promise.
         var serverPane: RemoteHost.Pane? = nil
+        /// The Rex block the session runs in, when the walk reached the app
+        /// through a Rex client (`Rex`): the click focuses it and has the
+        /// app show its session.
+        var rex: RexPane? = nil
     }
 
     /// The lookups the walk makes, injected so the walk has no Darwin in it.
@@ -79,6 +83,8 @@ enum SessionHost: Equatable {
         /// One request line to a herdr server's API socket, under the
         /// action's one deadline (`HerdrSocket.session`).
         var herdr: HerdrSocket.Call = { _, _ in .unreachable }
+        /// One call to a Rex server's control API (`RexAPI.run`).
+        var rex: RexAPI.Call = { _, _, _ in nil }
         /// The established TCP connections a process holds: an ssh to a
         /// server is found by the server's end (`Ssh`). `nil` when they
         /// cannot be read.
@@ -180,7 +186,7 @@ enum SessionHost: Equatable {
     }
 
     /// The multiplexers whose servers the walk passes for a client.
-    static let multiplexers: [Multiplexer.Type] = [Herdr.self, Tmux.self]
+    static let multiplexers: [Multiplexer.Type] = [Herdr.self, Tmux.self, Rex.self]
 
     /// The host, the process whose environment names its tab, and whether
     /// the walk went through a multiplexer's server on the way.
@@ -241,7 +247,7 @@ enum SessionHost: Equatable {
             current = up
         }
         for path in paths.reversed() {
-            let bundle = outermostApp(in: path).flatMap(probe.bundle) ?? helperBundle(path)
+            let bundle = outermostApp(in: path).flatMap(probe.bundle).map(Rex.appBundle) ?? helperBundle(path)
             guard let bundle else { continue }
             if let app = probe.running(bundle.bundleID) { return (.app(app), pid, passedServer) }
             return (.closed(name: bundle.name), pid, passedServer)
@@ -306,7 +312,9 @@ enum SessionHost: Equatable {
     /// ends up pasted into a bug report. What herdr said of the pane follows.
     var diagnostic: String {
         switch self {
-        case .app(let app): return "\(app.name) (\(app.bundleID))" + (app.herdr.map { "  ·  \($0.diagnostic)" } ?? "")
+        case .app(let app):
+            return "\(app.name) (\(app.bundleID))" + (app.herdr.map { "  ·  \($0.diagnostic)" } ?? "")
+                + (app.rex.map { "  ·  \($0.diagnostic)" } ?? "")
         case .closed(let name): return "\(name) (closed)"
         case .notFound: return "no terminal"
         }
@@ -326,10 +334,25 @@ enum SessionHost: Equatable {
               executablePath: executablePath, bundle: bundle, running: runningApp,
               environment: environment, arguments: arguments, processes: allPIDs,
               unixSockets: unixSockets, hasTerminal: hasTerminal,
-              startedAt: startedAt, tmux: TmuxQuery.run, herdr: HerdrSocket.session(), tcpSockets: tcpSockets,
+              startedAt: startedAt, tmux: TmuxQuery.run, herdr: HerdrSocket.session(), rex: keptCalls(RexAPI.run), tcpSockets: tcpSockets,
               listeningSockets: listeningSockets,
               currentDirectory: currentDirectory, realPath: realPath, terminalDevice: terminalDevice,
               ptyMasters: kept(ptyMasters))
+    }
+
+    /// A Rex call answered once per method and arguments for the action:
+    /// the card's lookup asks the same as the click's `finish`.
+    static func keptCalls(_ call: @escaping RexAPI.Call) -> RexAPI.Call {
+        var known: [String: [String: Any]?] = [:]
+        return { server, method, params in
+            let data = (try? JSONSerialization.data(withJSONObject: params, options: [.sortedKeys])) ?? Data()
+            let key = "\(server.executable)\u{0}\(server.listen ?? "")\u{0}\(method)\u{0}"
+                + String(decoding: data, as: UTF8.self)
+            if let answer = known[key] { return answer }
+            let answer = call(server, method, params)
+            known[key] = .some(answer)
+            return answer
+        }
     }
 
     /// A read answered once per pid, an unreadable one (`nil`) included.
@@ -367,7 +390,11 @@ enum SessionHost: Equatable {
     static func activate(_ app: App) -> Bool {
         guard let running = NSRunningApplication(processIdentifier: app.pid),
               !running.isTerminated, !WindowStage.isOffstage else { return false }
-        return activate(app, focus: { $0.focus() }, bringForward: { bringForward($0, running) })
+        return activate(app, focus: { $0.focus() }, bringForward: { app in
+            // Rex's block and session first, so the window comes up on them.
+            _ = app.rex?.focus()
+            return bringForward(app, running)
+        })
     }
 
     /// The order, apart from AppKit: the pane, then the window, which comes
