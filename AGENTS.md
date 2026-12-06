@@ -418,7 +418,10 @@ seen. A reminder due while the bar or a panel is out waits for it to go.
   `RemoteHost`, `Sandbox` and `ServiceClients`. Nothing on the way asks for
   a permission. The processes Evlat runs for it, and no others: the tmux
   server's own `tmux` to find a local pane (fixed arguments, checked
-  values, no shell, a command that only reads); the running Bateri's `bateri focus` for the
+  values, no shell, a command that only reads); the Rex server's own
+  `rex api call` to find a pane's block and, at the click, focus it and
+  show its session (`Rex`; fixed arguments, checked ids, an empty
+  environment, `--autostart=false`); the running Bateri's `bateri focus` for the
   news (`TabFocus`; it only reads); a read-only `sh` script over a
   machine's live tunnel master only (`RemoteHost`; its one change is
   herdr's `agent focus` at the click). Setting sandboxes up is the one place
