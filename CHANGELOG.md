@@ -11,42 +11,37 @@ Markdown; keep it to a few bullets.
 Work that lands on `main` adds its bullet under `## Unreleased`; the release
 renames that heading to its version.
 
-## Unreleased
+## 0.2.4
 
-- **OpenCode sessions on the bar.** Settings → This Mac has an OpenCode
-  card: one press puts a small plugin file of Evlat's own at
-  `~/.config/opencode/plugins/evlat.js`, and every session — the terminal,
-  `opencode run`, the desktop app, the 2.0 background service — shows as a
-  row that works, waits, finishes or fails, with a subagent's wait on its
-  parent's row. Evlat says on the card when your OpenCode is a version it
-  was not tested with (1.18, 1.19 and 2.0 were). In 2.0's background service
-  a row lasts as long as the service does, and **Go to session** finds the
-  tab by the folder the session runs in: with two tabs in one folder it
-  brings the terminal forward and you pick the tab. A file of yours at that
-  path is left alone. If you stored a list of agents before, OpenCode starts
-  switched off: turn it on in Settings → This Mac.
-- **OpenCode asks on the bar.** When an OpenCode session waits for a
-  permission, the card on its row offers Allow once and Deny, as Claude
-  Code's does; answering in OpenCode itself still works and takes the card
-  away. With Evlat closed OpenCode asks as it always did. A question OpenCode
-  asks stays a wait you answer in OpenCode.
-- **OpenCode on your servers.** Settings → Servers has the OpenCode card
-  too: one press writes the same plugin file to
-  `~/.config/opencode/plugins/evlat.js` on the server over `ssh`, only where
-  OpenCode's own folders are, and Remove takes that file and nothing else.
-  The server's sessions show as rows and their permissions are answered on the
-  bar. A file of yours at that path is left alone. A server whose agents you
-  switched before starts with OpenCode off.
-- **What you have seen stays quiet.** A session that finishes while you
-  are at its bateri tab makes no sound, and its reminder no longer follows
-  you to another tab: if you have used your Mac since it finished, Evlat
-  takes it as seen. If you have not touched anything since — the tab left
-  open and you away — the reminder still sounds. Before any other reminder
-  sounds, Evlat asks bateri whether you were in that tab since the news — a
-  key, a click, a scroll or the pointer over it — and stays quiet if you
-  were. Half a second on the open bar now counts as a look (it was a whole
-  second), and a reminder that comes due while the bar is open waits
-  instead of speaking over it.
+- **OpenCode joins the bar.** Settings → This Mac now has an OpenCode
+  card. One press adds a small plugin to OpenCode, and from then on every
+  OpenCode session — in a terminal, in the desktop app or in OpenCode 2.0's
+  background service — shows on the bar: working, waiting for you, done or
+  failed. If you had already chosen your agents, OpenCode starts off: turn
+  it on in Settings → This Mac. The card tells you when your OpenCode is a
+  version Evlat wasn't tested with (1.18, 1.19 and 2.0 were).
+- **Answer OpenCode from the bar.** When an OpenCode session asks
+  permission to run something, its card offers **Allow once** and **Deny**,
+  as it does for Claude Code. Answering in OpenCode still works and takes
+  the card away. Questions OpenCode asks you are still answered in
+  OpenCode.
+- **OpenCode on your servers too.** Settings → Servers has the same
+  OpenCode card: it puts the plugin on the server over `ssh`, and that
+  server's sessions and permission requests show on your bar. **Remove**
+  takes the plugin away and nothing else. A server whose agents you had
+  already chosen starts with OpenCode off.
+- **Go to session works in Rex.** Sessions running in
+  [Rex](https://www.superlogical.com/rex) used to say “Terminal not found”.
+  Now **Go to session** brings Rex forward on the session's own pane.
+  Thanks to @gabeperez (#18).
+- **Quieter about what you've already seen.** When a session finishes
+  while you're at its Bateri tab, Evlat makes no sound, and once you've
+  used your Mac after that, it doesn't remind you of it later. Walk away
+  with the tab left open and the reminder still comes. Before any other
+  reminder sounds, Evlat asks Bateri whether you've been in that tab since;
+  if you have, it stays quiet. Resting on the open bar for half a second
+  now counts as a look, and a reminder that comes due while the bar is
+  open waits until it closes.
 
 ## 0.2.3
 
