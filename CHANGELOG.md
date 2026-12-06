@@ -37,6 +37,16 @@ renames that heading to its version.
   The server's sessions show as rows and their permissions are answered on the
   bar. A file of yours at that path is left alone. A server whose agents you
   switched before starts with OpenCode off.
+- **What you have seen stays quiet.** A session that finishes while you
+  are at its bateri tab makes no sound, and its reminder no longer follows
+  you to another tab: if you have used your Mac since it finished, Evlat
+  takes it as seen. If you have not touched anything since — the tab left
+  open and you away — the reminder still sounds. Before any other reminder
+  sounds, Evlat asks bateri whether you were in that tab since the news — a
+  key, a click, a scroll or the pointer over it — and stays quiet if you
+  were. Half a second on the open bar now counts as a look (it was a whole
+  second), and a reminder that comes due while the bar is open waits
+  instead of speaking over it.
 
 ## 0.2.3
 

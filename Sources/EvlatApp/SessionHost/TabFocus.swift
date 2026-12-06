@@ -1,12 +1,13 @@
 import AppKit
 import CoreGraphics
 import Darwin
+import IOKit
 
 /// Whether the user is at a session's tab: the terminal itself says so, for
 /// the one pane asked about (`TabLink.focusSince`; today Bateri's `bateri
-/// focus [--pid P] bateri://tab/<UUID>`). It only silences news — a sound, a
-/// peek, a reminder — and is never taken for "seen": seeing stays the user's
-/// own act.
+/// focus [--pid P] bateri://tab/<UUID>`). At it, the news is quiet: a
+/// finish waits for its reminder to say whether it was seen, a wait is
+/// timed again (`AppController.isAtTab`).
 ///
 /// The answer is one line: `pane=live focused=0|1 idle=N`, `pane=none` or
 /// `pane=unknown`, exit `0` with an answer, `3` for unknown, `2` for usage;
@@ -15,7 +16,11 @@ import Darwin
 /// input, on a clock that counts sleep. A locked screen leaves `focused=1`,
 /// so the lock is read here (`ScreenLock`). Every answer but a live, focused,
 /// recent pane on an unlocked screen is "not at it", and so is every failure:
-/// the news is then told as it always was.
+/// the news is then told as it always was. A reminder also asks whether the
+/// user has been at the pane since it was told (`hasBeenAtPane`): Bateri's
+/// `idle` restarts on a key, a click, the wheel, the pointer over the pane
+/// and its window coming forward — not on the agent's output — so a last
+/// input newer than the news is the user there after it.
 ///
 /// The program run is the running copy's own, and the version gated is that
 /// same file's, read from disk at each question (`Bundle(url:)` keeps one per
@@ -82,6 +87,17 @@ enum TabFocus {
     static func isAtPane(_ reading: Reading?, locked: Bool) -> Bool {
         guard let reading, !locked else { return false }
         return reading.focused && reading.idle <= idleLimit
+    }
+
+    /// At the pane now, or — given how long ago the news was told — touched
+    /// since: its last input came after it. That input is past, so a lock
+    /// since does not undo it. `idle` is whole seconds, rounded down: the
+    /// input came at least `idle` and less than `idle + 1` seconds ago.
+    static func hasBeenAtPane(_ reading: Reading?, locked: Bool, within elapsed: TimeInterval?) -> Bool {
+        guard let reading else { return false }
+        if isAtPane(reading, locked: locked) { return true }
+        guard let elapsed else { return false }
+        return TimeInterval(reading.idle) + 1 <= elapsed
     }
 
     // MARK: - The gate
@@ -201,15 +217,17 @@ enum TabFocus {
     private static let queue = DispatchQueue(label: "evlat.tab-focus")
 
     /// Asks off the main queue and answers on it, exactly once: whether the
-    /// user is at the pane (`isAtPane`), the lock read once the program has
-    /// answered. `run` and `locked` are parameters so a test runs neither.
-    static func ask(_ query: Query, run: @escaping (Query) -> Reading? = { TabFocus.run($0) },
+    /// user is at the pane, or with `within` has been since
+    /// (`hasBeenAtPane`), the lock read once the program has answered. `run`
+    /// and `locked` are parameters so a test runs neither.
+    static func ask(_ query: Query, within: TimeInterval? = nil,
+                    run: @escaping (Query) -> Reading? = { TabFocus.run($0) },
                     locked: @escaping () -> Bool = { ScreenLock.isLocked },
                     completion: @escaping (Bool) -> Void) {
         queue.async {
             let reading = run(query)
             // The lock only matters for a reading, and is read after it.
-            let at = reading != nil && isAtPane(reading, locked: locked())
+            let at = reading != nil && hasBeenAtPane(reading, locked: locked(), within: within)
             DispatchQueue.main.async { completion(at) }
         }
     }
@@ -232,5 +250,20 @@ enum ScreenLock {
 
     static var isLocked: Bool {
         isLocked(CGSessionCopyCurrentDictionary() as? [String: Any])
+    }
+}
+
+/// How long since the last key or pointer input anywhere on this Mac: the
+/// HID system's own `HIDIdleTime`, read from the I/O Registry as `ioreg -c
+/// IOHIDSystem` reads it — no permission. `nil` when it cannot be read.
+enum InputIdle {
+    static var seconds: TimeInterval? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
+        guard service != IO_OBJECT_NULL else { return nil }
+        defer { IOObjectRelease(service) }
+        guard let value = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? NSNumber else { return nil }
+        // Nanoseconds.
+        return TimeInterval(value.uint64Value) / 1_000_000_000
     }
 }

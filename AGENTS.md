@@ -336,9 +336,17 @@ open bar moves because it was seen.
 
 **At the tab, the news is quiet.** A lone new finish, a lone wait that
 begins and a reminder come due first ask whether the user is at that
-session's tab (`AppController.isAtTab`, `TabFocus`); several at once are
-told without asking. At it, nothing sounds or peeks. Focus is never
-"seen": the face, the ring and the news stay.
+session's tab (`AppController.isAtTab`, `TabFocus`); a reminder also asks
+whether they have been there since it was told (the pane's last input
+newer than the news). Several at once are told without asking. At it,
+nothing sounds or peeks. A finish that ended at its tab stays news; its
+reminder reads this Mac's input (`InputIdle`): any since, and the user was
+there — seen; none, and the tab was left open — it speaks, without asking
+the tab, which answers "at it" while its last touch is recent. A reminder
+due at the tab is seen there. A wait still blocks: it is timed again, never
+seen. Only the terminal's own answer for that one pane counts: the front
+app, the last-prompted session or the mouse elsewhere is never taken for
+seen. A reminder due while the bar or a panel is out waits for it to go.
 
 ### Rendering and CPU
 
@@ -446,7 +454,9 @@ an architecture decision, not an implementation detail.
 
 The news reads whether the screen is locked (`ScreenLock`) and Smart hide
 reads other apps' window bounds (`EdgeCover`), both with no permission
-(measured on macOS 26.4.1). Only bounds, layer, alpha, owner pid and number
+(measured on macOS 26.4.1). A reminder reads how long since the last key or
+pointer input (`InputIdle`): the HID system's `HIDIdleTime` in the I/O
+Registry, the number `ioreg` prints. Only bounds, layer, alpha, owner pid and number
 are read; a window's name — what Screen Recording guards — never is.
 
 **Evlat keeps one secret**: a remote machine's `ssh` password, when the

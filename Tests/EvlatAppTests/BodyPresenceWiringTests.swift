@@ -695,9 +695,9 @@ final class BodyPresenceWiringTests: XCTestCase {
 
     // MARK: - Seen
 
-    /// A second's look at the open bar sees its news: the finish goes
-    /// passive, the face falls back and the mascot may sleep.
-    func testALookOfASecondSeesTheNews() {
+    /// A look at the open bar sees its news: the finish goes passive, the
+    /// face falls back and the mascot may sleep.
+    func testALookSeesTheNews() {
         let rig = rig(.smart)
         defer { rig.panel.close() }
         rig.set([("a", .working, 0), ("b", .review, 1)])
@@ -709,14 +709,17 @@ final class BodyPresenceWiringTests: XCTestCase {
         XCTAssertFalse(rig.controller.mascot.hasLive, "nothing active: the mascot sleeps")
     }
 
-    /// A glance is not a look: under a second the news stays news.
-    func testAGlanceSeesNothing() {
+    /// A brush is not a look: an opening that lasts only the close
+    /// tolerance leaves the news news; half a second is a look.
+    func testABrushSeesNothing() {
         let rig = rig(.smart)
         defer { rig.panel.close() }
         rig.set([("b", .review, 1)])
-        rig.look(for: 0.5)
+        rig.look(for: HoverIntent.closeTolerance)
         XCTAssertEqual(rig.controller.mascot.phase, .review)
         XCTAssertTrue(rig.controller.mascot.hasLive)
+        rig.look(for: AppController.seenAfter)
+        XCTAssertEqual(rig.controller.mascot.phase, .idle)
     }
 
     /// Nothing moves on the open bar because it was seen: the order changes

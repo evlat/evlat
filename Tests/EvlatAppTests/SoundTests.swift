@@ -206,6 +206,64 @@ final class SoundTests: XCTestCase {
         XCTAssertEqual(rig.played, [.evlat(.fall)], "seen at the close")
     }
 
+    /// Half a second on the open bar is a look; a brush is not (user's
+    /// feedback: a look at the list was reminded of a minute later).
+    func testAShortLookIsSeenAndABrushIsNot() {
+        let rig = Rig()
+        defer { rig.panel.close() }
+        rig.controller.nudgeMinutes = 1
+        rig.controller.nudgeScope = .all
+        rig.set([("look", .working), ("brush", .working)])
+        rig.set([("look", .review), ("brush", .working)])
+        rig.controller.openBar()
+        rig.now += AppController.seenAfter
+        rig.controller.closeBar()
+        // Past the gap between two sounds.
+        rig.now += AppController.soundGap
+        rig.set([("look", .review), ("brush", .review)])
+        rig.controller.openBar()
+        rig.now += HoverIntent.closeTolerance
+        rig.controller.closeBar()
+        XCTAssertEqual(rig.played, [.evlat(.rise), .evlat(.rise)])
+        rig.now += 60
+        rig.controller.refresh()
+        XCTAssertEqual(rig.played.count, 3, "the brushed one only")
+    }
+
+    /// A finish due while the bar is open says nothing to someone looking at
+    /// it: it waits for the close, which sees it. Closed too soon to be
+    /// seen, it speaks then.
+    func testAFinishDueOnTheOpenBarWaitsForTheClose() {
+        let rig = Rig()
+        defer { rig.panel.close() }
+        rig.controller.nudgeMinutes = 2
+        rig.controller.nudgeScope = .all
+        rig.set([("s", .working)])
+        rig.set([("s", .review)])
+        rig.now += 119.9
+        rig.controller.openBar()
+        rig.now += 0.2
+        rig.controller.refresh()
+        XCTAssertEqual(rig.played, [.evlat(.rise)], "due, but the bar is open")
+        rig.controller.closeBar()
+        XCTAssertEqual(rig.played, [.evlat(.rise), .evlat(.rise)], "a brush did not see it")
+
+        let looked = Rig()
+        defer { looked.panel.close() }
+        looked.controller.nudgeMinutes = 2
+        looked.controller.nudgeScope = .all
+        looked.set([("s", .working)])
+        looked.set([("s", .review)])
+        looked.now += 119
+        looked.controller.openBar()
+        looked.now += 2
+        looked.controller.refresh()
+        looked.controller.closeBar()
+        looked.now += 600
+        looked.controller.refresh()
+        XCTAssertEqual(looked.played, [.evlat(.rise)], "seen at the close")
+    }
+
     func testWaitsOnlyRemindsOfNoFinish() {
         let rig = Rig()
         defer { rig.panel.close() }

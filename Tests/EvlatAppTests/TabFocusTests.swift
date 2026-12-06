@@ -35,6 +35,30 @@ final class TabFocusTests: XCTestCase {
         XCTAssertFalse(TabFocus.isAtPane(nil, locked: false))
     }
 
+    /// Since the news was told: at the pane now, or its last input came
+    /// after it — whole seconds rounded down, so one more is needed to be
+    /// sure. The input is past, so a lock since does not undo it.
+    func testBeenAtThePaneIsAtItOrTouchedSinceTheNews() {
+        XCTAssertTrue(TabFocus.hasBeenAtPane(.init(focused: true, idle: 0), locked: false, within: nil))
+        XCTAssertFalse(TabFocus.hasBeenAtPane(.init(focused: false, idle: 0), locked: false, within: nil),
+                       "nothing told before: now is all there is")
+        XCTAssertTrue(TabFocus.hasBeenAtPane(.init(focused: false, idle: 59), locked: false, within: 60))
+        XCTAssertFalse(TabFocus.hasBeenAtPane(.init(focused: false, idle: 59), locked: false, within: 59.9),
+                       "the input may have come just before the news")
+        XCTAssertFalse(TabFocus.hasBeenAtPane(.init(focused: false, idle: 60), locked: false, within: 60))
+        XCTAssertTrue(TabFocus.hasBeenAtPane(.init(focused: false, idle: 5), locked: true, within: 60),
+                      "there after the news, locked since")
+        XCTAssertTrue(TabFocus.hasBeenAtPane(.init(focused: true, idle: TabFocus.idleLimit + 1), locked: false,
+                                             within: 3600), "touched since, if not lately")
+        XCTAssertFalse(TabFocus.hasBeenAtPane(nil, locked: false, within: 60))
+    }
+
+    /// This Mac's input time reads, with no permission, as `ioreg` does.
+    func testThisMacsInputTimeReads() throws {
+        let seconds = try XCTUnwrap(InputIdle.seconds)
+        XCTAssertGreaterThanOrEqual(seconds, 0)
+    }
+
     func testAMissingLockKeyIsUnlockedAndAnUnreadableDictionaryIsLocked() {
         XCTAssertFalse(ScreenLock.isLocked(["kCGSSessionOnConsoleKey": 1]), "measured: no key while unlocked")
         XCTAssertFalse(ScreenLock.isLocked([ScreenLock.key: 0]))
@@ -192,6 +216,13 @@ final class TabFocusTests: XCTestCase {
             wait(for: [answered], timeout: 5)
             if reading == nil { XCTAssertFalse(lockRead, "no reading, no lock to read") }
         }
+        // A reminder's question: a pane touched since the news counts.
+        let since = expectation(description: "touched since")
+        TabFocus.ask(query, within: 60, run: { _ in .init(focused: false, idle: 10) }, locked: { true }) { at in
+            XCTAssertTrue(at)
+            since.fulfill()
+        }
+        wait(for: [since], timeout: 5)
         // The real program behind a missing path: no reading, and an answer.
         let missing = expectation(description: "missing program")
         TabFocus.ask(query) { at in

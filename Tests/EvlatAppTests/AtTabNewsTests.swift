@@ -3,10 +3,12 @@ import AppKit
 import EvlatCore
 @testable import EvlatApp
 
-/// News kept quiet while the user is at the session's tab (`isAtTab`): the
-/// face, the ring and the news stay as they are, the sound and the peek do
-/// not come, and nothing is taken for seen. The question is answered by the
-/// test, now or later; no terminal is ever asked.
+/// News while the user is at the session's tab (`isAtTab`): the sound and
+/// the peek do not come. A finish ending there stays news, and its reminder
+/// reads this Mac's input: any since, and it was seen; none, and the tab was
+/// left open — it speaks. A reminder due at the tab, or after the tab was
+/// visited, is seen; a wait is timed again. The questions are answered by
+/// the test, now or later; no terminal is ever asked.
 @MainActor
 final class AtTabNewsTests: XCTestCase {
     override func setUp() {
@@ -26,8 +28,12 @@ final class AtTabNewsTests: XCTestCase {
         var played: [AlertSound] = []
         var panel: BarPanel!
         var now = Date(timeIntervalSince1970: 1_790_000_000)
-        /// Who was asked about, in order.
+        /// Who was asked about, in order, and since how long ago each news
+        /// was told (`nil`: at the tab now only).
         var asked: [String] = []
+        var within: [TimeInterval?] = []
+        /// Seconds since this Mac's last input; `nil`: unread.
+        var idle: TimeInterval?
         /// The answer given at once; `nil` holds the question in `held`.
         var answer: Bool? = true
         var held: [(Bool) -> Void] = []
@@ -49,6 +55,7 @@ final class AtTabNewsTests: XCTestCase {
         /// parts instead.
         init(live: Bool = false) {
             controller.now = { [unowned self] in self.now }
+            controller.secondsSinceInput = { [unowned self] in self.idle }
             controller.peekSchedule = { _, _ in }
             controller.soundTones = [.done: .evlat(.rise), .failed: .evlat(.fall),
                                      .approval: .evlat(.bell), .answer: .evlat(.question)]
@@ -67,14 +74,16 @@ final class AtTabNewsTests: XCTestCase {
                     self.walked.append((reply, machine))
                     return self.walk
                 }
-                controller.askTabFocus = { [unowned self] row, app, reply in
+                controller.askTabFocus = { [unowned self] row, app, within, reply in
                     self.asked.append(row.entity)
+                    self.within.append(within)
                     self.focused.append(app)
                     if let answer = self.answer { reply(answer) } else { self.held.append(reply) }
                 }
             } else {
-                controller.isAtTab = { [unowned self] row, reply in
+                controller.isAtTab = { [unowned self] row, within, reply in
                     self.asked.append(row.entity)
+                    self.within.append(within)
                     if let answer = self.answer, !self.heldFor.contains(row.entity) {
                         reply(answer)
                     } else {
@@ -115,8 +124,7 @@ final class AtTabNewsTests: XCTestCase {
 
     // MARK: - A finish
 
-    /// At the tab: no sound, no peek; still news, still told once, and its
-    /// reminder comes as any told finish's would — asked again then.
+    /// At the tab: no sound, no peek; still news, told once.
     func testAFinishAtItsTabIsQuietAndStillNews() {
         let rig = Rig()
         defer { rig.panel.close() }
@@ -125,22 +133,64 @@ final class AtTabNewsTests: XCTestCase {
         rig.set([("s", .working)])
         rig.set([("s", .review)])
         XCTAssertEqual(rig.asked, ["s"])
+        XCTAssertEqual(rig.within, [nil], "the news itself asks about now")
         XCTAssertEqual(rig.played, [])
         XCTAssertNil(rig.controller.peekPhase)
-        XCTAssertEqual(rig.news.map(\.entity), ["s"], "never taken for seen")
-        XCTAssertTrue(rig.controller.seen.isEmpty)
+        XCTAssertEqual(rig.news.map(\.entity), ["s"])
         rig.controller.refresh()
         XCTAssertEqual(rig.asked, ["s"], "told once, asked once")
-        rig.answer = false
-        rig.now += 120
-        rig.controller.refresh()
-        XCTAssertEqual(rig.asked, ["s", "s"])
-        XCTAssertEqual(rig.played, [.evlat(.rise)], "the reminder, away from the tab")
     }
 
-    /// A finish's reminder due at its tab is timed again from then, and
-    /// comes due once more after the same minutes.
-    func testAFinishDueAtItsTabIsTimedAgain() {
+    /// Quiet at its tab, then any input on this Mac before its reminder:
+    /// the user was there and still is — seen, nothing said, even away from
+    /// the tab by then (user's feedback: quiet at the tab, then a reminder
+    /// once they had switched away).
+    func testAFinishQuietAtItsTabWithInputSinceIsSeenAtItsReminder() {
+        let rig = Rig()
+        defer { rig.panel.close() }
+        rig.controller.nudgeMinutes = 2
+        rig.controller.nudgeScope = .all
+        rig.set([("s", .working)])
+        rig.set([("s", .review)])
+        rig.answer = false
+        rig.idle = 30
+        rig.now += 120
+        rig.controller.refresh()
+        XCTAssertEqual(rig.asked, ["s"], "its tab is not asked again")
+        XCTAssertEqual(rig.played, [])
+        XCTAssertEqual(rig.news, [], "seen")
+        rig.now += 600
+        rig.controller.refresh()
+        XCTAssertEqual(rig.played, [])
+    }
+
+    /// Quiet at its tab, and no input on this Mac since: the tab was left
+    /// open and the user went — the reminder speaks, whatever the tab says,
+    /// and the finish stays news. An input time that cannot be read is none.
+    func testAFinishQuietAtItsTabLeftAloneSpeaksAtItsReminder() {
+        for idle: TimeInterval? in [121, nil] {
+            let rig = Rig()
+            defer { rig.panel.close() }
+            rig.controller.nudgeMinutes = 2
+            rig.controller.nudgeScope = .all
+            rig.set([("s", .working)])
+            rig.set([("s", .review)])
+            rig.idle = idle
+            rig.now += 120
+            rig.controller.refresh()
+            XCTAssertEqual(rig.asked, ["s"], "a tab left open still answers \"at it\"")
+            XCTAssertEqual(rig.played, [.evlat(.rise)])
+            XCTAssertEqual(rig.news.map(\.entity), ["s"])
+            rig.now += 600
+            rig.controller.refresh()
+            XCTAssertEqual(rig.played.count, 1, "once")
+        }
+    }
+
+    /// Told away from its tab; its reminder asks whether the user has been
+    /// at the tab since it was told. There now, or since: seen, and no
+    /// reminder comes again.
+    func testAFinishDueAtItsTabIsSeenThere() {
         let rig = Rig()
         defer { rig.panel.close() }
         rig.controller.nudgeMinutes = 2
@@ -149,19 +199,40 @@ final class AtTabNewsTests: XCTestCase {
         rig.set([("s", .working)])
         rig.set([("s", .review)])
         XCTAssertEqual(rig.played, [.evlat(.rise)])
+        XCTAssertEqual(rig.news.map(\.entity), ["s"])
         rig.answer = true
         rig.now += 120
         rig.controller.refresh()
         XCTAssertEqual(rig.asked, ["s", "s"])
+        XCTAssertEqual(rig.within, [nil, 120], "since it was told")
         XCTAssertEqual(rig.played, [.evlat(.rise)], "at the tab, no reminder")
-        rig.now += 119
-        rig.controller.refresh()
-        XCTAssertEqual(rig.asked.count, 2, "not before the minutes again")
+        XCTAssertEqual(rig.news, [], "seen there")
         rig.answer = false
-        rig.now += 1
+        rig.now += 600
         rig.controller.refresh()
-        XCTAssertEqual(rig.asked.count, 3)
-        XCTAssertEqual(rig.played, [.evlat(.rise), .evlat(.rise)])
+        XCTAssertEqual(rig.asked.count, 2)
+        XCTAssertEqual(rig.played, [.evlat(.rise)])
+    }
+
+    /// A "yes" that comes while the bar is open moves nothing on it, and the
+    /// close sees it as it sees everything it showed.
+    func testALateYesOnTheOpenBarLeavesTheSeeingToItsClose() {
+        let rig = Rig()
+        defer { rig.panel.close() }
+        rig.controller.nudgeMinutes = 2
+        rig.controller.nudgeScope = .all
+        rig.answer = nil
+        rig.set([("s", .working)])
+        rig.set([("s", .review)])
+        rig.controller.openBar()
+        rig.reply(true)
+        XCTAssertEqual(rig.news.map(\.entity), ["s"], "nothing moves on the open bar")
+        rig.now += 1
+        rig.controller.closeBar()
+        XCTAssertEqual(rig.news, [])
+        rig.now += 600
+        rig.controller.refresh()
+        XCTAssertEqual(rig.played, [])
     }
 
     /// Reminders due together make one sound, a failure's if one failed,
@@ -300,7 +371,8 @@ final class AtTabNewsTests: XCTestCase {
         XCTAssertEqual(rig.focused, [bateri])
         XCTAssertEqual(rig.asked, [entity])
         XCTAssertEqual(rig.played, [], "at its tab")
-        XCTAssertEqual(rig.news.map(\.entity), [entity], "never taken for seen")
+        XCTAssertEqual(rig.within, [nil])
+        XCTAssertEqual(rig.news.map(\.entity), [entity], "still news until its reminder")
     }
 
     func testARemoteFinishAwayFromItsTabIsTold() {
@@ -420,7 +492,9 @@ final class AtTabNewsTests: XCTestCase {
         rig.now += 120
         rig.controller.refresh()
         XCTAssertEqual(rig.asked, ["s", "s"])
+        XCTAssertEqual(rig.within, [nil, 120], "there since it was timed counts too")
         XCTAssertEqual(rig.played, [])
+        XCTAssertEqual(rig.controller.mascot.phase, .waiting, "a wait is never seen")
         rig.now += 119
         rig.controller.refresh()
         XCTAssertEqual(rig.asked.count, 2, "not before the minutes again")

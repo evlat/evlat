@@ -281,6 +281,13 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
     /// open bar, at the first scan — was never told and is not reminded.
     private var toldFinishes: [Finish: Date] = [:]
     private var remindedFinishes: Set<Finish> = []
+    /// Told finishes kept quiet because the user was at their tab as they
+    /// ended (`tellNews`): their reminder decides whether they were seen.
+    private var quietAtTab: Set<Finish> = []
+    /// Seconds since the last key or pointer input anywhere on this Mac
+    /// (`InputIdle`); `nil` when it cannot be read. A `var` so a test
+    /// answers it.
+    var secondsSinceInput: () -> TimeInterval? = { InputIdle.seconds }
     /// The character speaking, read when it is chosen; `nil` for Evlat's
     /// tones, or a pack gone from its folder.
     private(set) var voicePack: SoundPack?
@@ -296,14 +303,17 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
     private var waitingNudge = WaitingNudge()
     /// How a sound is made. A `var` so a test records it instead of hearing it.
     var playSound: (AlertSound) -> Void = { SoundPlayer.play($0) }
-    /// Whether the user is at a row's tab now (`TabFocus`), asked only as
-    /// news is about to be told: answered on the main queue, exactly once,
-    /// and at once with "no" for anything but a session whose terminal can
-    /// be asked (`askIsAtTab`). At the tab the news is kept quiet; it is
-    /// never taken for seen. A `var` so a test answers it whole.
-    lazy var isAtTab: (Signal, @escaping (Bool) -> Void) -> Void = { [weak self] row, answer in
+    /// Whether the user is at a row's tab now (`TabFocus`) — or, given how
+    /// long ago its news was told, has been since — asked only as news is
+    /// about to be told: answered on the main queue, exactly once, and at
+    /// once with "no" for anything but a session whose terminal can be asked
+    /// (`askIsAtTab`). At the tab the news is quiet: a finish ending there
+    /// waits for its reminder (`quietAtTab`), one due there is seen
+    /// (`seeAtTab`), a wait is timed again. A `var` so a test answers it
+    /// whole.
+    lazy var isAtTab: (Signal, TimeInterval?, @escaping (Bool) -> Void) -> Void = { [weak self] row, within, answer in
         guard let self else { return answer(false) }
-        self.askIsAtTab(row, answer)
+        self.askIsAtTab(row, within: within, answer)
     }
     /// The news's own question to a remote session's server
     /// (`findRemoteHostForNews`): `false`, and no completion, when it
@@ -324,8 +334,8 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
     /// be asked. A `var` so a test answers it; under XCTest — `make
     /// test-desktop` included — the default asks nothing: a test never runs
     /// the user's terminal.
-    var askTabFocus: (Signal, SessionHost.App, @escaping (Bool) -> Void) -> Void = {
-        AppController.askTerminal($0, $1, $2)
+    var askTabFocus: (Signal, SessionHost.App, TimeInterval?, @escaping (Bool) -> Void) -> Void = {
+        AppController.askTerminal($0, $1, $2, $3)
     }
     /// Waits seen at the first scan were already there: they make no sound,
     /// as the first scan's finishes do not.
@@ -338,7 +348,8 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
     /// The finish whose short peek is running; its timer clears it.
     private(set) var peekPhase: Phase?
     /// The finishes the user has seen: the bar looked at for a while, `[Go
-    /// to session]`, the balloon drawing a chat's end. Handed to every
+    /// to session]`, the balloon drawing a chat's end, its tab in front as
+    /// it was reminded of (`seeAtTab`). Handed to every
     /// snapshot, which reads a finish in it as passive (`Registry.Layer`).
     /// Memory only: a chat's is written down by its store when its row is
     /// let go (`ChatStore.markSeen`); a hook's or an outside row's is lost
@@ -375,8 +386,11 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
     static let reviewPeek: TimeInterval = 2.5
     static let failedPeek: TimeInterval = 4
     /// How long the bar must stay open for its news to be seen. A shorter
-    /// opening is a pass of the cursor, not a look.
-    static let seenAfter: TimeInterval = 1
+    /// opening is a pass of the cursor, not a look: a cursor that brushes
+    /// the bar holds it open for `HoverIntent.closeTolerance` after it
+    /// leaves, so this is the cursor resting on the open bar for as long
+    /// again. A whole second missed a look at the list (user's feedback).
+    static let seenAfter: TimeInterval = 2 * HoverIntent.closeTolerance
     private var poller: Timer?
     private var screenObserver: NSObjectProtocol?
     /// Is a coalesced refresh already on its way? See `scheduleRefresh`.
@@ -4589,10 +4603,11 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
                 speak(moment)
             }
         }
-        // Each wait due asks its own tab. At it, the wait is timed again and
-        // comes due after the same minutes; otherwise it notifies. Those due
-        // together still make one sound, the first told one's, once every
-        // tab has answered (`SoundBatch`).
+        // Each wait due asks its own tab. At it, or there since it was timed,
+        // the wait is timed again and comes due after the same minutes; a
+        // wait still blocks, so it is never seen. Otherwise it notifies.
+        // Those due together still make one sound, the first told one's,
+        // once every tab has answered (`SoundBatch`).
         let due = rows.filter { change.due.contains($0.entity) }
         guard !due.isEmpty else { return }
         let batch = SoundBatch(count: due.count) { [weak self] moments in
@@ -4612,7 +4627,7 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
                               body: L10n.t("notify.waiting.body", ["n": String(self.nudgeMinutes)]))
             }
             guard soundOn[moment] == true || (nudgeNotify && notifier != nil) else { tell(); continue }
-            unlessAtTab(row, atTab: { [weak self] in
+            unlessAtTab(row, within: since.map { now().timeIntervalSince($0) }, atTab: { [weak self] in
                 batch.report(index, nil)
                 guard let self else { return }
                 self.waitingNudge.rearm(row.entity, at: self.now())
@@ -4655,18 +4670,19 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
     }
 
     /// News of `row` is told by `tell` unless the user is at its tab
-    /// (`isAtTab`); at it, `atTab` runs instead. Answered at once — the
+    /// (`isAtTab`) — or, for a reminder of news told `within` seconds ago,
+    /// has been since; at it, `atTab` runs instead. Answered at once — the
     /// usual "no", no terminal to ask — it is told within this call, as it
     /// always was. Answered later, it is told only if `stillDue` says the
     /// news still holds under the rule that let it be told — what the user
     /// saw meanwhile is not told late, and `otherwise` runs instead. A late
     /// sound may still fall inside `soundGap` of another and be let go, as
     /// any would. Every question ends in exactly one of the three.
-    private func unlessAtTab(_ row: Signal, atTab: @escaping () -> Void = {},
+    private func unlessAtTab(_ row: Signal, within: TimeInterval? = nil, atTab: @escaping () -> Void = {},
                              stillDue: @escaping () -> Bool, tell: @escaping () -> Void,
                              otherwise: @escaping () -> Void = {}) {
         var asking = true
-        isAtTab(row) { at in
+        isAtTab(row, within) { at in
             if at { return atTab() }
             if asking || stillDue() { tell() } else { otherwise() }
         }
@@ -4695,28 +4711,29 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
     ///   herdr's bridge is not sure.
     /// Anything else, a call that cannot be made and an answer not in time
     /// is "no". Only the terminal's own program runs, off the main queue.
-    func askIsAtTab(_ row: Signal, _ answer: @escaping (Bool) -> Void) {
+    func askIsAtTab(_ row: Signal, within: TimeInterval?, _ answer: @escaping (Bool) -> Void) {
         guard row.kind == .session else { return answer(false) }
         guard row.machine != nil else {
             guard NSClassFromString("XCTestCase") == nil, TabFocus.anyRunning, let pid = row.activity?.pid,
                   case .app(let app) = SessionHost.resolveShallow(pid: pid) else { return answer(false) }
-            return askTabFocus(row, app, answer)
+            return askTabFocus(row, app, within, answer)
         }
         guard let query = DetailModel.RemoteQuery(signal: row, agents: detail.agents) else { return answer(false) }
         let asked = findRemoteForNews(query) { [weak self] reply in
             guard let self, case .connection(let connection)? = reply, connection.direct,
                   case .app(let app) = self.resolveRemoteForNews(.connection(connection), query.machineID)
             else { return answer(false) }
-            self.askTabFocus(row, app, answer)
+            self.askTabFocus(row, app, within, answer)
         }
         if !asked { answer(false) }
     }
 
     /// The terminal's own answer (`askTabFocus`): "no" at once when the app
     /// cannot be asked (`TabFocus.query`), and under XCTest.
-    nonisolated static func askTerminal(_ row: Signal, _ app: SessionHost.App, _ answer: @escaping (Bool) -> Void) {
+    nonisolated static func askTerminal(_ row: Signal, _ app: SessionHost.App, _ within: TimeInterval?,
+                                        _ answer: @escaping (Bool) -> Void) {
         guard NSClassFromString("XCTestCase") == nil, let query = TabFocus.query(for: app) else { return answer(false) }
-        TabFocus.ask(query) { at in
+        TabFocus.ask(query, within: within) { at in
             // Why a finish made no sound, on stderr like the other traces.
             NSLog("Evlat: at tab %@ %@", String(row.entity.suffix(36).prefix(8)), at ? "yes" : "no")
             answer(at)
@@ -4765,8 +4782,9 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
     ///
     /// A lone finish asks first whether the user is at its tab (`isAtTab`),
     /// where its peek or its sound would show it: at it, it is told quietly
-    /// — still told, so "Remind again" times it — and never seen. Several
-    /// at once are told as they always were.
+    /// — no sound, no peek — and still news; its reminder decides whether
+    /// the user saw it or left the tab open and went (`quietAtTab`).
+    /// Several at once are told as they always were.
     private func tellNews(_ snapshot: Registry.Snapshot) {
         let news = snapshot.news
         let first = !scanned
@@ -4795,10 +4813,28 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
         }
         guard untold.count == 1, soundOn[moment] == true || showsFinish(fresh.phase),
               let row = snapshot.ordered.first(where: { $0.entity == fresh.entity }) else { return tell() }
-        unlessAtTab(row, stillDue: { [weak self] in
+        unlessAtTab(row, atTab: { [weak self] in self?.quietAtTab.insert(fresh) }, stillDue: { [weak self] in
             guard let self else { return false }
             return self.isUnwatched && self.registry.snapshot(seen: self.seen).news.contains(fresh)
         }, tell: tell)
+    }
+
+    /// A finish its reminder found looked at — its tab in front, or kept
+    /// quiet there and the user still at this Mac since: it is reminded of
+    /// no more, and it is seen — the face, the ring and the news let it go
+    /// as a look at the bar does. Not on the open
+    /// bar, where nothing moves because it was seen: its close sees it, and
+    /// a close too short to see it leaves it news with no reminder — the tab
+    /// already said. A finish that moved on while its tab was asked is no
+    /// longer news.
+    private func seeAtTab(_ finish: Finish) {
+        toldFinishes[finish] = nil
+        remindedFinishes.remove(finish)
+        quietAtTab.remove(finish)
+        guard !barState.isOpen, registry.snapshot(seen: seen).news.contains(finish),
+              seen.insert(finish).inserted else { return }
+        // A coalesced read: an answer given at once comes inside a refresh.
+        scheduleRefresh()
     }
 
     /// Whether the body would show a finish now: its peek, or the sliver's
@@ -4814,7 +4850,13 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
     /// "Remind again → Everything": a finish told and not looked at for the
     /// chosen minutes speaks once more, a failure's sound if one failed, and
     /// notifies; seen, its notification is taken back. Seeing is the
-    /// registry's fact (`snapshot.news`), never a guess.
+    /// registry's fact (`snapshot.news`): the bar looked at, its tab in
+    /// front, or its pane touched since it was told (`isAtTab`). One kept
+    /// quiet at its tab (`quietAtTab`) is seen if this Mac has had any input
+    /// since it ended — the user was there, and still is — and speaks if it
+    /// has had none: the tab was left open, and the user went. One due
+    /// while the bar or a panel is out waits for it to go: the bar's close
+    /// sees what it showed.
     private func remindOfFinishes(_ snapshot: Registry.Snapshot) {
         let unseen = Set(snapshot.news)
         let gone = toldFinishes.keys.filter { !unseen.contains($0) }
@@ -4822,18 +4864,20 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
         for finish in gone {
             toldFinishes[finish] = nil
             remindedFinishes.remove(finish)
+            quietAtTab.remove(finish)
         }
         // A wait's notification shares the row's id: only take back what a
         // finish's reminder posted and the row is not now waiting on.
         let waiting = Set(snapshot.ordered.filter { snapshot.layers[$0.entity] == .waiting }.map(\.entity))
         notifier?.remove(entities: wasReminded.subtracting(waiting))
-        guard nudgeScope == .all, nudgeMinutes > 0 else { return }
+        guard nudgeScope == .all, nudgeMinutes > 0, isUnwatched else { return }
         let after = TimeInterval(nudgeMinutes * 60)
         let due = toldFinishes.filter { !remindedFinishes.contains($0.key) && now().timeIntervalSince($0.value) >= after }
             .map(\.key)
         guard !due.isEmpty else { return }
         remindedFinishes.formUnion(due)
-        // Each asks its own tab. At it, the finish is timed again from now;
+        // One kept quiet at its tab reads this Mac's input; any other asks
+        // its own tab: at it, or there since it was told, it is seen;
         // otherwise it notifies. Those due together make one sound, a
         // failure's if one told failed, once every tab has answered.
         let batch = SoundBatch(count: due.count) { [weak self] moments in
@@ -4854,12 +4898,23 @@ public final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegat
                               body: L10n.t(failed ? "notify.failed.body" : "notify.finished.body",
                                            ["n": String(self.nudgeMinutes)]))
             }
+            let within = toldFinishes[finish].map { now().timeIntervalSince($0) }
+            if quietAtTab.remove(finish) != nil {
+                // Its tab is not asked again: one left open answers "at it"
+                // while its last touch is recent, the user gone or not.
+                // Unread input is no input.
+                if let idle = secondsSinceInput(), let within, idle < within {
+                    batch.report(index, nil)
+                    seeAtTab(finish)
+                } else {
+                    tell()
+                }
+                continue
+            }
             guard let row, soundOn[moment] == true || (nudgeNotify && notifier != nil) else { tell(); continue }
-            unlessAtTab(row, atTab: { [weak self] in
+            unlessAtTab(row, within: within, atTab: { [weak self] in
                 batch.report(index, nil)
-                guard let self, self.toldFinishes[finish] != nil else { return }
-                self.remindedFinishes.remove(finish)
-                self.toldFinishes[finish] = self.now()
+                self?.seeAtTab(finish)
             }, stillDue: { [weak self] in
                 guard let self else { return false }
                 return self.registry.snapshot(seen: self.seen).news.contains(finish)
